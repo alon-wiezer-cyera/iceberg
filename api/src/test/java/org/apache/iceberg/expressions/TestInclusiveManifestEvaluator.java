@@ -49,10 +49,12 @@ import org.apache.iceberg.Schema;
 import org.apache.iceberg.TestHelpers;
 import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableList;
+import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.FieldSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestInclusiveManifestEvaluator {
   private static final Schema SCHEMA =
@@ -723,6 +725,33 @@ public class TestInclusiveManifestEvaluator {
     shouldRead =
         ManifestEvaluator.forRowFilter(in("no_nulls", "abc", "def"), SPEC, true).eval(FILE);
     assertThat(shouldRead).as("Should read: in on no nulls column").isTrue();
+  }
+
+  @Test
+  void largeIntegerInWithoutLiteralInBounds() {
+    boolean shouldRead =
+        ManifestEvaluator.forRowFilter(in("id", idsOutsideBounds()), SPEC, true).eval(FILE);
+    assertThat(shouldRead).as("Should not read: no id within bounds (30, 79)").isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {INT_MIN_VALUE, INT_MIN_VALUE + 1, INT_MAX_VALUE})
+  void largeIntegerInWithOneLiteralInBounds(int idInBounds) {
+    List<Integer> ids = idsOutsideBounds();
+    ids.add(idInBounds);
+
+    boolean shouldRead = ManifestEvaluator.forRowFilter(in("id", ids), SPEC, true).eval(FILE);
+    assertThat(shouldRead).as("Should read: id within bounds (30, 79)").isTrue();
+  }
+
+  private static List<Integer> idsOutsideBounds() {
+    List<Integer> ids = Lists.newArrayList();
+    for (int offset = 1; offset <= 300; offset++) {
+      ids.add(INT_MIN_VALUE - offset);
+      ids.add(INT_MAX_VALUE + offset);
+    }
+
+    return ids;
   }
 
   @Test
