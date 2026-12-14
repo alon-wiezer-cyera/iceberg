@@ -114,7 +114,7 @@ class PartitionedInLiterals {
     }
 
     for (PartitionField field : fields) {
-      if (!PartitionSpecVisitor.visit(spec.schema(), field, IsBucketTransform.INSTANCE)) {
+      if (!isBucket(spec, field)) {
         continue;
       }
 
@@ -132,6 +132,10 @@ class PartitionedInLiterals {
     }
 
     return null;
+  }
+
+  static boolean isBucket(PartitionSpec spec, PartitionField field) {
+    return PartitionSpecVisitor.visit(spec.schema(), field, IsBucketTransform.INSTANCE);
   }
 
   private static class Index {
