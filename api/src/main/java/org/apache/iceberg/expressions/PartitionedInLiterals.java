@@ -18,19 +18,20 @@
  */
 package org.apache.iceberg.expressions;
 
-import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableSet;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 import org.apache.iceberg.PartitionField;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.StructLike;
 import org.apache.iceberg.expressions.ExpressionVisitors.ExpressionVisitor;
 import org.apache.iceberg.relocated.com.google.common.collect.Maps;
-import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.transforms.PartitionSpecVisitor;
 import org.apache.iceberg.transforms.Transform;
 
@@ -92,12 +93,12 @@ class PartitionedInLiterals {
    *
    * @param literalSet the literal set of a bound IN predicate in the indexed expression
    * @param partition the partition of the file being evaluated
-   * @return the literals that map to the file's partition value, or the full set if the predicate
-   *     is not indexed
+   * @return the literals that map to the file's partition value in term order, or null if the
+   *     predicate is not indexed
    */
-  <T> Collection<T> literalsFor(Set<T> literalSet, StructLike partition) {
+  <T> NavigableSet<T> literalsFor(Set<T> literalSet, StructLike partition) {
     Index index = indexes.get(literalSet);
-    return index != null ? index.literals(partition) : literalSet;
+    return index != null ? index.literals(partition) : null;
   }
 
   @SuppressWarnings("unchecked")
@@ -120,10 +121,11 @@ class PartitionedInLiterals {
 
       Transform<T, ?> transform = (Transform<T, ?>) field.transform();
       Function<T, ?> function = transform.bind(predicate.term().type());
-      Map<Object, Set<Object>> literalsByValue = Maps.newHashMap();
+      Comparator<Object> comparator = (Comparator<Object>) predicate.term().comparator();
+      Map<Object, NavigableSet<Object>> literalsByValue = Maps.newHashMap();
       for (T literal : predicate.asSetPredicate().literalSet()) {
         literalsByValue
-            .computeIfAbsent(function.apply(literal), ignored -> Sets.newHashSet())
+            .computeIfAbsent(function.apply(literal), ignored -> new TreeSet<>(comparator))
             .add(literal);
       }
 
@@ -141,20 +143,23 @@ class PartitionedInLiterals {
   private static class Index {
     private final int position;
     private final Class<?> javaClass;
-    private final Map<Object, Set<Object>> literalsByValue;
+    private final Map<Object, NavigableSet<Object>> literalsByValue;
 
-    private Index(int position, Class<?> javaClass, Map<Object, Set<Object>> literalsByValue) {
+    private Index(
+        int position, Class<?> javaClass, Map<Object, NavigableSet<Object>> literalsByValue) {
       this.position = position;
       this.javaClass = javaClass;
       this.literalsByValue = literalsByValue;
     }
 
     @SuppressWarnings("unchecked")
-    private <T> Collection<T> literals(StructLike partition) {
+    private <T> NavigableSet<T> literals(StructLike partition) {
       Object partitionValue = partition.get(position, (Class<Object>) javaClass);
-      Set<Object> literals = literalsByValue.get(partitionValue);
+      NavigableSet<Object> literals = literalsByValue.get(partitionValue);
       // a partition value with no literals, including null, cannot match any literal
-      return literals != null ? (Set<T>) (Set<?>) literals : Collections.emptySet();
+      return literals != null
+          ? (NavigableSet<T>) (NavigableSet<?>) literals
+          : Collections.emptyNavigableSet();
     }
   }
 

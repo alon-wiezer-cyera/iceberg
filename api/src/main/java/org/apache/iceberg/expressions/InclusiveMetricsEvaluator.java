@@ -21,8 +21,8 @@ package org.apache.iceberg.expressions;
 import static org.apache.iceberg.expressions.Expressions.rewriteNot;
 
 import java.nio.ByteBuffer;
-import java.util.Collection;
 import java.util.Map;
+import java.util.NavigableSet;
 import java.util.Set;
 import org.apache.iceberg.ContentFile;
 import org.apache.iceberg.DataFile;
@@ -53,6 +53,7 @@ import org.apache.iceberg.variants.VariantObject;
 public class InclusiveMetricsEvaluator {
   private final Expression expr;
   private final PartitionedInLiterals partitionedLiterals;
+  private final SortedInLiterals sortedInLiterals;
 
   public InclusiveMetricsEvaluator(Schema schema, Expression unbound) {
     this(schema, PartitionSpec.unpartitioned(), unbound, true);
@@ -88,6 +89,7 @@ public class InclusiveMetricsEvaluator {
     StructType struct = schema.asStruct();
     this.expr = Binder.bind(struct, rewriteNot(unbound), caseSensitive);
     this.partitionedLiterals = PartitionedInLiterals.build(expr, spec);
+    this.sortedInLiterals = SortedInLiterals.build(expr);
   }
 
   /**
@@ -132,8 +134,11 @@ public class InclusiveMetricsEvaluator {
     }
 
     @Override
-    protected <T> Collection<T> literals(Set<T> literalSet) {
-      return partitionedLiterals.literalsFor(literalSet, partition);
+    protected <T> NavigableSet<T> sortedLiterals(Set<T> literalSet) {
+      NavigableSet<T> literalsInPartition = partitionedLiterals.literalsFor(literalSet, partition);
+      return literalsInPartition != null
+          ? literalsInPartition
+          : sortedInLiterals.literalsFor(literalSet);
     }
 
     @Override

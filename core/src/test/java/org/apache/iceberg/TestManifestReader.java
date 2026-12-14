@@ -285,7 +285,7 @@ public class TestManifestReader extends TestBase {
     Expression filter = Expressions.in("id", bucketCase.queryValues());
 
     // A schema-only evaluator retains the file because a foreign-bucket literal falls inside its
-    // bounds. A large IN also exceeds the metrics evaluator's 200-value limit.
+    // bounds.
     assertThat(new InclusiveMetricsEvaluator(table.schema(), filter).eval(impossibleMatch))
         .isTrue();
 

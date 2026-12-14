@@ -299,29 +299,23 @@ public class TestInclusiveMetricsEvaluatorWithPartitionSpec {
   }
 
   @Test
-  public void testBucketInNarrowsBeforeInPredicateLimit() {
+  public void testBucketInNarrowsLargeIn() {
     PartitionSpec spec = PartitionSpec.builderFor(SCHEMA).bucket("id", BUCKETS).build();
     BucketCase bucketCase = bucketCase();
     DataFile file =
         fileWithIdBounds(Row.of(bucketCase.bucket()), bucketCase.lower(), bucketCase.upper());
 
-    Set<Integer> narrowedTo200 = ownValuesAboveBounds(bucketCase, 200);
-    narrowedTo200.add(bucketCase.foreignValue());
-    Expression atLimit = in("id", narrowedTo200);
-    assertThat(schemaOnly(atLimit, file))
-        .as("Schema-only evaluator should read: 201 literals exceed the limit")
+    Set<Integer> ownValuesOutsideBounds = ownValuesAboveBounds(bucketCase, 300);
+    ownValuesOutsideBounds.add(bucketCase.foreignValue());
+    Expression largeIn = in("id", ownValuesOutsideBounds);
+    assertThat(schemaOnly(largeIn, file))
+        .as("Schema-only evaluator should read: a foreign-bucket literal is inside the bounds")
         .isTrue();
-    assertThat(partitionAware(spec, atLimit, file))
-        .as("Should not read: 200 literals remain after narrowing and none is inside the bounds")
+    assertThat(partitionAware(spec, largeIn, file))
+        .as("Should not read: no literal from the file's bucket is inside the bounds")
         .isFalse();
 
-    Set<Integer> narrowedTo201 = ownValuesAboveBounds(bucketCase, 201);
-    narrowedTo201.add(bucketCase.foreignValue());
-    assertThat(partitionAware(spec, in("id", narrowedTo201), file))
-        .as("Should read: 201 literals remain after narrowing, which exceeds the limit")
-        .isTrue();
-
-    Set<Integer> withOwnValueInBounds = ownValuesAboveBounds(bucketCase, 199);
+    Set<Integer> withOwnValueInBounds = ownValuesAboveBounds(bucketCase, 300);
     withOwnValueInBounds.add(bucketCase.lower());
     withOwnValueInBounds.add(bucketCase.foreignValue());
     assertThat(partitionAware(spec, in("id", withOwnValueInBounds), file))
