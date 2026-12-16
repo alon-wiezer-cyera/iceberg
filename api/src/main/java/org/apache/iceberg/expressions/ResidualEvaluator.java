@@ -21,11 +21,17 @@ package org.apache.iceberg.expressions;
 import java.io.Serializable;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import org.apache.iceberg.PartitionField;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.StructLike;
 import org.apache.iceberg.expressions.ExpressionVisitors.BoundExpressionVisitor;
+import org.apache.iceberg.expressions.ExpressionVisitors.ExpressionVisitor;
+import org.apache.iceberg.relocated.com.google.common.collect.Lists;
+import org.apache.iceberg.relocated.com.google.common.collect.Maps;
+import org.apache.iceberg.transforms.PartitionSpecVisitor;
 import org.apache.iceberg.transforms.Transform;
 import org.apache.iceberg.util.NaNUtil;
 
@@ -92,6 +98,7 @@ public class ResidualEvaluator implements Serializable {
   private final PartitionSpec spec;
   private final Expression expr;
   private final boolean caseSensitive;
+  private transient volatile Map<UnboundPredicate<?>, BucketedInResiduals> bucketedInResiduals;
 
   private ResidualEvaluator(PartitionSpec spec, Expression expr, boolean caseSensitive) {
     this.spec = spec;
@@ -107,6 +114,18 @@ public class ResidualEvaluator implements Serializable {
    */
   public Expression residualFor(StructLike partitionData) {
     return new ResidualVisitor().eval(partitionData);
+  }
+
+  private Map<UnboundPredicate<?>, BucketedInResiduals> lazyBucketedInResiduals() {
+    if (bucketedInResiduals == null) {
+      synchronized (this) {
+        if (bucketedInResiduals == null) {
+          this.bucketedInResiduals = BucketedInResiduals.index(expr, spec, caseSensitive);
+        }
+      }
+    }
+
+    return bucketedInResiduals;
   }
 
   private class ResidualVisitor extends BoundExpressionVisitor<Expression> {
@@ -291,6 +310,11 @@ public class ResidualEvaluator implements Serializable {
 
     @Override
     public <T> Expression predicate(UnboundPredicate<T> pred) {
+      BucketedInResiduals residuals = lazyBucketedInResiduals().get(pred);
+      if (residuals != null) {
+        return residuals.residualFor(struct);
+      }
+
       Expression bound = pred.bind(spec.schema().asStruct(), caseSensitive);
 
       if (bound instanceof BoundPredicate) {
@@ -303,6 +327,142 @@ public class ResidualEvaluator implements Serializable {
 
       // if binding didn't result in a Predicate, return the expression
       return bound;
+    }
+  }
+
+  private static class BucketedInResiduals {
+    private final int bucketPosition;
+    private final Map<Integer, Expression> residualsByBucket;
+
+    private BucketedInResiduals(int bucketPosition, Map<Integer, Expression> residualsByBucket) {
+      this.bucketPosition = bucketPosition;
+      this.residualsByBucket = residualsByBucket;
+    }
+
+    private static Map<UnboundPredicate<?>, BucketedInResiduals> index(
+        Expression expr, PartitionSpec spec, boolean caseSensitive) {
+      Map<UnboundPredicate<?>, BucketedInResiduals> residualsByPredicate = Maps.newHashMap();
+      ExpressionVisitors.visit(
+          expr,
+          new ExpressionVisitor<Void>() {
+            @Override
+            public <T> Void predicate(UnboundPredicate<T> pred) {
+              BucketedInResiduals residuals = of(pred, spec, caseSensitive);
+              if (residuals != null) {
+                residualsByPredicate.put(pred, residuals);
+              }
+
+              return null;
+            }
+          });
+
+      return residualsByPredicate;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> BucketedInResiduals of(
+        UnboundPredicate<T> pred, PartitionSpec spec, boolean caseSensitive) {
+      if (pred.op() != Expression.Operation.IN) {
+        return null;
+      }
+
+      BoundTerm<T> term = pred.term().bind(spec.schema().asStruct(), caseSensitive);
+      if (!(term instanceof BoundReference)) {
+        return null;
+      }
+
+      BoundReference<T> ref = (BoundReference<T>) term;
+      List<PartitionField> fields = spec.getFieldsBySourceId(ref.fieldId());
+      if (fields == null || fields.size() != 1 || !isBucket(spec, fields.get(0))) {
+        return null;
+      }
+
+      PartitionField bucketField = fields.get(0);
+      Function<T, Integer> bucket =
+          ((Transform<T, Integer>) bucketField.transform()).bind(ref.type());
+      Map<Integer, List<Literal<T>>> literalsByBucket = Maps.newHashMap();
+      for (Literal<T> literal : pred.literals()) {
+        Literal<T> converted = literal.to(ref.type());
+        if (converted == null) {
+          return null;
+        }
+
+        if (converted != Literals.aboveMax() && converted != Literals.belowMin()) {
+          literalsByBucket
+              .computeIfAbsent(bucket.apply(converted.value()), ignored -> Lists.newArrayList())
+              .add(literal);
+        }
+      }
+
+      Map<Integer, Expression> residualsByBucket =
+          Maps.newHashMapWithExpectedSize(literalsByBucket.size());
+      literalsByBucket.forEach(
+          (bucketValue, literals) ->
+              residualsByBucket.put(
+                  bucketValue,
+                  new UnboundPredicate<>(Expression.Operation.IN, pred.term(), literals)));
+
+      return new BucketedInResiduals(spec.fields().indexOf(bucketField), residualsByBucket);
+    }
+
+    private Expression residualFor(StructLike partition) {
+      Expression residual = residualsByBucket.get(partition.get(bucketPosition, Integer.class));
+      return residual != null ? residual : Expressions.alwaysFalse();
+    }
+
+    private static boolean isBucket(PartitionSpec spec, PartitionField field) {
+      return PartitionSpecVisitor.visit(spec.schema(), field, IsBucketTransform.INSTANCE);
+    }
+  }
+
+  private static class IsBucketTransform implements PartitionSpecVisitor<Boolean> {
+    private static final IsBucketTransform INSTANCE = new IsBucketTransform();
+
+    private IsBucketTransform() {}
+
+    @Override
+    public Boolean identity(int fieldId, String sourceName, int sourceId) {
+      return false;
+    }
+
+    @Override
+    public Boolean bucket(int fieldId, String sourceName, int sourceId, int numBuckets) {
+      return true;
+    }
+
+    @Override
+    public Boolean truncate(int fieldId, String sourceName, int sourceId, int width) {
+      return false;
+    }
+
+    @Override
+    public Boolean year(int fieldId, String sourceName, int sourceId) {
+      return false;
+    }
+
+    @Override
+    public Boolean month(int fieldId, String sourceName, int sourceId) {
+      return false;
+    }
+
+    @Override
+    public Boolean day(int fieldId, String sourceName, int sourceId) {
+      return false;
+    }
+
+    @Override
+    public Boolean hour(int fieldId, String sourceName, int sourceId) {
+      return false;
+    }
+
+    @Override
+    public Boolean alwaysNull(int fieldId, String sourceName, int sourceId) {
+      return false;
+    }
+
+    @Override
+    public Boolean unknown(int fieldId, String sourceName, int sourceId, String transform) {
+      return false;
     }
   }
 }
