@@ -22,6 +22,8 @@ import static org.apache.iceberg.expressions.Expressions.rewriteNot;
 
 import java.nio.ByteBuffer;
 import java.util.Map;
+import java.util.NavigableSet;
+import java.util.Set;
 import org.apache.iceberg.ContentFile;
 import org.apache.iceberg.DataFile;
 import org.apache.iceberg.Schema;
@@ -47,6 +49,7 @@ import org.apache.iceberg.variants.VariantObject;
  */
 public class InclusiveMetricsEvaluator {
   private final Expression expr;
+  private final SortedInLiterals sortedInLiterals;
 
   public InclusiveMetricsEvaluator(Schema schema, Expression unbound) {
     this(schema, unbound, true);
@@ -55,6 +58,7 @@ public class InclusiveMetricsEvaluator {
   public InclusiveMetricsEvaluator(Schema schema, Expression unbound, boolean caseSensitive) {
     StructType struct = schema.asStruct();
     this.expr = Binder.bind(struct, rewriteNot(unbound), caseSensitive);
+    this.sortedInLiterals = SortedInLiterals.build(expr);
   }
 
   /**
@@ -94,6 +98,11 @@ public class InclusiveMetricsEvaluator {
       this.upperBounds = file.upperBounds();
 
       return ExpressionVisitors.visitEvaluator(expr, this);
+    }
+
+    @Override
+    protected <T> NavigableSet<T> sortedLiterals(Set<T> literalSet) {
+      return sortedInLiterals.literalsFor(literalSet);
     }
 
     @Override
