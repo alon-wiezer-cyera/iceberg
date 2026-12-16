@@ -56,6 +56,8 @@ import org.apache.iceberg.types.Types.IntegerType;
 import org.apache.iceberg.types.Types.StringType;
 import org.apache.iceberg.util.UnicodeUtil;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestInclusiveMetricsEvaluator<F> {
   protected static final Schema SCHEMA =
@@ -897,14 +899,32 @@ public class TestInclusiveMetricsEvaluator<F> {
 
     shouldRead = shouldRead(SCHEMA, in("no_nulls", "abc", "def"), file());
     assertThat(shouldRead).as("Should read: in on no nulls column").isTrue();
+  }
 
-    // should read as the number of elements in the in expression is too big
-    List<Integer> ids = Lists.newArrayListWithExpectedSize(400);
-    for (int id = -400; id <= 0; id++) {
-      ids.add(id);
+  @Test
+  public void largeIntegerInWithoutLiteralInBounds() {
+    boolean shouldRead = shouldRead(SCHEMA, in("id", idsOutsideBounds()), file());
+    assertThat(shouldRead).as("Should not read: no id within bounds (30, 79)").isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {INT_MIN_VALUE, INT_MIN_VALUE + 1, INT_MAX_VALUE})
+  public void largeIntegerInWithOneLiteralInBounds(int idInBounds) {
+    List<Integer> ids = idsOutsideBounds();
+    ids.add(idInBounds);
+
+    boolean shouldRead = shouldRead(SCHEMA, in("id", ids), file());
+    assertThat(shouldRead).as("Should read: id within bounds (30, 79)").isTrue();
+  }
+
+  private static List<Integer> idsOutsideBounds() {
+    List<Integer> ids = Lists.newArrayList();
+    for (int offset = 1; offset <= 300; offset++) {
+      ids.add(INT_MIN_VALUE - offset);
+      ids.add(INT_MAX_VALUE + offset);
     }
-    shouldRead = shouldRead(SCHEMA, in("id", ids), file());
-    assertThat(shouldRead).as("Should read: large in expression").isTrue();
+
+    return ids;
   }
 
   @Test

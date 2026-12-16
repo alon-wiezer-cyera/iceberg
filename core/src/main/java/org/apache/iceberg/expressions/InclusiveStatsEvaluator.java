@@ -20,6 +20,8 @@ package org.apache.iceberg.expressions;
 
 import static org.apache.iceberg.expressions.Expressions.rewriteNot;
 
+import java.util.NavigableSet;
+import java.util.Set;
 import org.apache.iceberg.ContentStats;
 import org.apache.iceberg.FieldStats;
 import org.apache.iceberg.Schema;
@@ -44,6 +46,7 @@ import org.apache.iceberg.variants.VariantObject;
  */
 public class InclusiveStatsEvaluator {
   private final Expression expr;
+  private final SortedInLiterals sortedInLiterals;
 
   public InclusiveStatsEvaluator(Schema schema, Expression unbound) {
     this(schema, unbound, true);
@@ -51,6 +54,7 @@ public class InclusiveStatsEvaluator {
 
   public InclusiveStatsEvaluator(Schema schema, Expression unbound, boolean caseSensitive) {
     this.expr = Binder.bind(schema.asStruct(), rewriteNot(unbound), caseSensitive);
+    this.sortedInLiterals = SortedInLiterals.build(expr);
   }
 
   /**
@@ -86,6 +90,11 @@ public class InclusiveStatsEvaluator {
       this.recordCount = fileRecordCount;
 
       return ExpressionVisitors.visitEvaluator(expr, this);
+    }
+
+    @Override
+    protected <T> NavigableSet<T> sortedLiterals(Set<T> literalSet) {
+      return sortedInLiterals.literalsFor(literalSet);
     }
 
     @Override

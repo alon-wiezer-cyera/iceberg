@@ -18,16 +18,14 @@
  */
 package org.apache.iceberg.expressions;
 
-import java.util.Collection;
 import java.util.Comparator;
+import java.util.NavigableSet;
 import java.util.Set;
 import org.apache.iceberg.transforms.Transform;
 import org.apache.iceberg.types.Comparators;
 import org.apache.iceberg.util.NaNUtil;
 
 abstract class InclusiveEvalVisitor extends ExpressionVisitors.BoundVisitor<Boolean> {
-  private static final int IN_PREDICATE_LIMIT = 200;
-
   protected static final boolean ROWS_MIGHT_MATCH = true;
   protected static final boolean ROWS_CANNOT_MATCH = false;
 
@@ -62,6 +60,12 @@ abstract class InclusiveEvalVisitor extends ExpressionVisitors.BoundVisitor<Bool
   protected <T> T extractUpperBound(BoundExtract<T> bound) {
     return null;
   }
+
+  /**
+   * Return the literals of an IN predicate that the current input may contain, ordered by the
+   * predicate term's comparator. An empty result means the input cannot match.
+   */
+  protected abstract <T> NavigableSet<T> sortedLiterals(Set<T> literalSet);
 
   @Override
   public Boolean alwaysTrue() {
@@ -301,11 +305,9 @@ abstract class InclusiveEvalVisitor extends ExpressionVisitors.BoundVisitor<Bool
       return ROWS_CANNOT_MATCH;
     }
 
-    Collection<T> literals = literalSet;
-
-    if (literals.size() > IN_PREDICATE_LIMIT) {
-      // skip evaluating the predicate if the number of values is too big
-      return ROWS_MIGHT_MATCH;
+    NavigableSet<T> literals = sortedLiterals(literalSet);
+    if (literals.isEmpty()) {
+      return ROWS_CANNOT_MATCH;
     }
 
     T lower = evalLowerBound(term);
@@ -314,16 +316,18 @@ abstract class InclusiveEvalVisitor extends ExpressionVisitors.BoundVisitor<Bool
       return ROWS_MIGHT_MATCH;
     }
 
+    T smallestLiteralAtOrAboveLower = literals.ceiling(lower);
+    if (null == smallestLiteralAtOrAboveLower) {
+      return ROWS_CANNOT_MATCH;
+    }
+
     Comparator<T> comparator = ((BoundTerm<T>) term).comparator();
     T upper = evalUpperBound(term);
 
     // rows might match if any literal falls within [lower, upper]; a null upper means no upper
     // bound
-    for (T literal : literals) {
-      if (comparator.compare(lower, literal) <= 0
-          && (null == upper || comparator.compare(upper, literal) >= 0)) {
-        return ROWS_MIGHT_MATCH;
-      }
+    if (null == upper || comparator.compare(upper, smallestLiteralAtOrAboveLower) >= 0) {
+      return ROWS_MIGHT_MATCH;
     }
 
     return ROWS_CANNOT_MATCH;

@@ -35,11 +35,16 @@ import static org.apache.iceberg.expressions.Expressions.or;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
 import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
+import org.apache.iceberg.TestHelpers;
 import org.apache.iceberg.TestHelpers.Row;
 import org.apache.iceberg.exceptions.ValidationException;
+import org.apache.iceberg.expressions.Evaluator;
 import org.apache.iceberg.expressions.Expression;
 import org.apache.iceberg.expressions.Expressions;
 import org.apache.iceberg.expressions.Literal;
@@ -47,8 +52,19 @@ import org.apache.iceberg.expressions.ResidualEvaluator;
 import org.apache.iceberg.expressions.UnboundPredicate;
 import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestResiduals {
+  private static final Schema BUCKETED_ID_SCHEMA =
+      new Schema(Types.NestedField.optional(50, "id", Types.LongType.get()));
+  private static final PartitionSpec BUCKETED_ID_SPEC =
+      PartitionSpec.builderFor(BUCKETED_ID_SCHEMA).bucket("id", 4).build();
+  private static final Function<Object, Integer> BUCKET =
+      Transforms.bucket(4).bind(Types.LongType.get());
+  private static final List<Long> IDS =
+      LongStream.range(0, 40).boxed().collect(Collectors.toList());
+
   @Test
   public void testIdentityTransformResiduals() {
     Schema schema =
@@ -376,5 +392,82 @@ public class TestResiduals {
 
     residual = resEval.residualFor(Row.of(tsDay + 3));
     assertThat(residual).isEqualTo(alwaysTrue());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 2, 3})
+  void inOnBucketedColumnKeepsOnlyLiteralsInTheBucket(int bucketValue) {
+    Expression residual =
+        ResidualEvaluator.of(BUCKETED_ID_SPEC, in("id", IDS), true)
+            .residualFor(Row.of(bucketValue));
+
+    assertThat(literalValues(residual))
+        .containsExactlyInAnyOrderElementsOf(idsInBucket(bucketValue));
+  }
+
+  @Test
+  void inOnBucketedColumnIsFalseForBucketWithoutLiterals() {
+    ResidualEvaluator resEval =
+        ResidualEvaluator.of(BUCKETED_ID_SPEC, in("id", idsInBucket(0)), true);
+
+    assertThat(resEval.residualFor(Row.of(1))).isEqualTo(alwaysFalse());
+    assertThat(resEval.residualFor(Row.of((Object) null))).isEqualTo(alwaysFalse());
+  }
+
+  @Test
+  void inOnBucketedColumnNarrowsAfterSerialization() throws Exception {
+    ResidualEvaluator resEval = ResidualEvaluator.of(BUCKETED_ID_SPEC, in("id", IDS), true);
+    resEval.residualFor(Row.of(0));
+
+    Expression residual = TestHelpers.roundTripSerialize(resEval).residualFor(Row.of(1));
+
+    assertThat(literalValues(residual)).containsExactlyInAnyOrderElementsOf(idsInBucket(1));
+  }
+
+  @Test
+  void inOnBucketedColumnKeepsLiteralTypeForTimestampNanos() {
+    Types.TimestampNanoType type = Types.TimestampNanoType.withoutZone();
+    Schema schema = new Schema(Types.NestedField.optional(1, "ts", type));
+    PartitionSpec spec = PartitionSpec.builderFor(schema).bucket("ts", 4).build();
+    String timestamp = "2024-01-01T00:00:00.000000001";
+    long nanos = Literal.of(timestamp).<Long>to(type).value();
+    int bucketValue = Transforms.bucket(4).bind(type).apply(nanos);
+
+    Expression residual =
+        ResidualEvaluator.of(spec, in("ts", timestamp, "2024-01-02T00:00:00"), true)
+            .residualFor(Row.of(bucketValue));
+
+    assertThat(new Evaluator(schema.asStruct(), residual).eval(Row.of(nanos))).isTrue();
+  }
+
+  @Test
+  void inOnBucketedColumnRejectsUnconvertibleLiteral() {
+    ResidualEvaluator resEval =
+        ResidualEvaluator.of(BUCKETED_ID_SPEC, in("id", "abc", "def"), true);
+
+    assertThatThrownBy(() -> resEval.residualFor(Row.of(0)))
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining("Invalid value for conversion to type long");
+  }
+
+  @Test
+  void inOnColumnWithIdentityAndBucketIsDecidedByIdentity() {
+    PartitionSpec spec =
+        PartitionSpec.builderFor(BUCKETED_ID_SCHEMA).identity("id").bucket("id", 4).build();
+
+    Expression residual =
+        ResidualEvaluator.of(spec, in("id", IDS), true).residualFor(Row.of(5L, BUCKET.apply(5L)));
+
+    assertThat(residual).isEqualTo(alwaysTrue());
+  }
+
+  private static List<Long> idsInBucket(int bucketValue) {
+    return IDS.stream().filter(id -> BUCKET.apply(id) == bucketValue).collect(Collectors.toList());
+  }
+
+  private static List<Object> literalValues(Expression residual) {
+    UnboundPredicate<Long> narrowed = assertAndUnwrapUnbound(residual);
+    assertThat(narrowed.op()).isEqualTo(Expression.Operation.IN);
+    return narrowed.literals().stream().map(Literal::value).collect(Collectors.toList());
   }
 }
